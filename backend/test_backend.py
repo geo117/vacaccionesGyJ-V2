@@ -12,6 +12,7 @@ Deja la base con datos de prueba. Úsala contra una base de desarrollo.
 
 from __future__ import annotations
 
+import io
 import sys
 import uuid
 from datetime import date, timedelta
@@ -616,6 +617,88 @@ def main() -> int:
         str(guardado_periodos),
     )
 
+    # ------------------------------------------------------------------
+    print("\n================ SIN DUPLICADOS ================")
+    # Volver a programar las fechas del mismo colaborador no puede dejar dos
+    # filas: la segunda alta reutiliza la asignación y, al decidir (también por
+    # período), se limpian las copias exactas que hubiera de versiones previas.
+    cedula_unica = f"8{sufijo[:6]}"
+
+    def asignacion_de_prueba(desplazamiento: int) -> dict:
+        return {
+            **payload,
+            "identificacion": cedula_unica,
+            "empleado": "Empleado Sin Duplicados",
+            "periodos": [
+                {
+                    "inicio": (hoy + timedelta(days=desplazamiento)).isoformat(),
+                    "fin": (hoy + timedelta(days=desplazamiento + 4)).isoformat(),
+                },
+                {"inicio": None, "fin": None},
+                {"inicio": None, "fin": None},
+            ],
+        }
+
+    primera = client.post("/api/asignaciones", headers=auth_th, json=asignacion_de_prueba(40))
+    primera_asignacion = (primera.get_json() or {}).get("asignacion") or {}
+    id_unico = primera_asignacion.get("id")
+    check("primera alta del colaborador de prueba", primera.status_code == 201, str(primera.status_code))
+
+    segunda = client.post("/api/asignaciones", headers=auth_th, json=asignacion_de_prueba(60))
+    segunda_asignacion = (segunda.get_json() or {}).get("asignacion") or {}
+    check("la segunda alta reutiliza el mismo radicado", segunda_asignacion.get("id") == id_unico, f"{segunda_asignacion.get('id')} != {id_unico}")
+    filas_unicas = database.query_one(
+        "SELECT COUNT(*) FROM dbo.asignacion_vacaciones WHERE identificacion = ?",
+        (cedula_unica,),
+    )[0]
+    check("no se duplica la fila al reprogramar las fechas", filas_unicas == 1, str(filas_unicas))
+
+    # Se simula una copia exacta que pudo dejar una versión anterior.
+    database.execute(
+        "INSERT INTO dbo.asignacion_vacaciones ("
+        "identificacion, empleado, cargo, desc_unes, unes, correo, estado_asignacion, "
+        "dias_a_corte, observaciones, periodo1_fecha1, periodo1_fecha2, periodo1_dias1, "
+        "periodo2_fecha1, periodo2_fecha2, periodo2_dias2, "
+        "periodo3_fecha1, periodo3_fecha2, periodo3_dias3, "
+        "total_dias_empleado, motivo_rechazo, th_asignacion, fecha_regreso, "
+        "fecha_reintegro_lab, fecha_registro, fecha_update) "
+        "SELECT identificacion, empleado, cargo, desc_unes, unes, correo, estado_asignacion, "
+        "dias_a_corte, observaciones, periodo1_fecha1, periodo1_fecha2, periodo1_dias1, "
+        "periodo2_fecha1, periodo2_fecha2, periodo2_dias2, "
+        "periodo3_fecha1, periodo3_fecha2, periodo3_dias3, "
+        "total_dias_empleado, motivo_rechazo, th_asignacion, fecha_regreso, "
+        "fecha_reintegro_lab, GETDATE(), GETDATE() "
+        "FROM dbo.asignacion_vacaciones WHERE id = ?",
+        (id_unico,),
+    )
+    filas_con_copia = database.query_one(
+        "SELECT COUNT(*) FROM dbo.asignacion_vacaciones WHERE identificacion = ?",
+        (cedula_unica,),
+    )[0]
+    check("la copia exacta quedó sembrada para la prueba", filas_con_copia == 2, str(filas_con_copia))
+
+    respuesta = client.post(
+        f"/api/asignaciones/{id_unico}/periodos/1/decision",
+        headers=auth_th,
+        json={"decision": "aprobada"},
+    )
+    check("aprobar un período sobre una fila duplicada responde 200", respuesta.status_code == 200, str(respuesta.status_code))
+    filas_finales = database.query_one(
+        "SELECT COUNT(*) FROM dbo.asignacion_vacaciones WHERE identificacion = ?",
+        (cedula_unica,),
+    )[0]
+    check("la aprobación por período deja una sola fila", filas_finales == 1, str(filas_finales))
+
+    database.execute(
+        "DELETE FROM dbo.asignacion_vacaciones WHERE identificacion = ?", (cedula_unica,)
+    )
+    # Los avisos de esta prueba no deben desplazar a los que se revisan abajo
+    # (la lista de comprobación mira sólo los últimos diez).
+    database.execute(
+        "DELETE FROM dbo.notificaciones WHERE msj_notificacion LIKE ?",
+        ("%Empleado Sin Duplicados%",),
+    )
+
     filas = database.query_named(
         "SELECT TOP 10 msj_notificacion, unes, usuario_id FROM dbo.notificaciones ORDER BY id DESC"
     )
@@ -707,6 +790,100 @@ def main() -> int:
     check("está el aviso de asignación", "asignó las fechas" in texto_mios)
     check("está el aviso de rechazo", "rechazó" in texto_mios)
     check("está el aviso de aprobación", "aprobó" in texto_mios)
+
+    # ------------------------------------------------------------------
+    print("\n================ INFORME POR FECHAS ================")
+    from openpyxl import load_workbook
+
+    respuesta = client.get(
+        f"/api/reportes/informe-por-fechas?inicio={hoy.isoformat()}&fin={hoy.isoformat()}",
+        headers=auth_th,
+    )
+    check(
+        "el informe por fechas responde 200",
+        respuesta.status_code == 200,
+        f"{respuesta.status_code} {respuesta.content_type}",
+    )
+    check(
+        "el nombre del archivo es informe_por_fechas.xlsx",
+        "informe_por_fechas.xlsx" in respuesta.headers.get("Content-Disposition", ""),
+        respuesta.headers.get("Content-Disposition", ""),
+    )
+
+    libro = load_workbook(io.BytesIO(respuesta.data))
+    hoja = libro.active
+    columnas_esperadas = [
+        "identificacion", "empleado", "cargo", "desc_unes", "unes", "dias_a_corte",
+        "periodo1_fecha1", "periodo1_fecha2", "periodo1_dias1",
+        "periodo2_fecha1", "periodo2_fecha2", "periodo2_dias2",
+        "periodo3_fecha1", "periodo3_fecha2", "periodo3_dias3",
+        "total_dias_empleado", "fecha_registro", "fecha_update",
+        "fecha_reintegro_lab",
+        "aprobacion_rechazo_f1", "aprobacion_rechazo_f2", "aprobacion_rechazo_f3",
+    ]
+    encabezados = [celda.value for celda in hoja[1]]
+    check(
+        "el informe por fechas lleva las columnas pedidas, en orden",
+        encabezados == columnas_esperadas,
+        str(encabezados),
+    )
+    filas_reporte = list(hoja.iter_rows(min_row=2, values_only=True))
+    check(
+        "el rango incluye la asignación con un período en el rango",
+        any(fila[0] == payload["identificacion"] for fila in filas_reporte),
+        str([fila[0] for fila in filas_reporte]),
+    )
+
+    # El segundo período de la asignación está en hoy+20..hoy+37. Un rango
+    # futuro debe encontrarla aunque `fecha_registro` sea hoy: el filtro son los
+    # períodos de vacaciones, no la fecha en que se grabó la fila.
+    respuesta_periodo = client.get(
+        f"/api/reportes/informe-por-fechas?"
+        f"inicio={(hoy + timedelta(days=20)).isoformat()}&fin={(hoy + timedelta(days=25)).isoformat()}",
+        headers=auth_th,
+    )
+    hoja_periodo = load_workbook(io.BytesIO(respuesta_periodo.data)).active
+    ids_periodo = {
+        fila[0] for fila in hoja_periodo.iter_rows(min_row=2, values_only=True)
+    }
+    check(
+        "el informe por fechas busca por los períodos de vacaciones",
+        payload["identificacion"] in ids_periodo,
+        str(ids_periodo),
+    )
+
+    respuesta_sin_periodos = client.get(
+        f"/api/reportes/informe-por-fechas?"
+        f"inicio={(hoy + timedelta(days=100)).isoformat()}&fin={(hoy + timedelta(days=130)).isoformat()}",
+        headers=auth_th,
+    )
+    hoja_sin_periodos = load_workbook(io.BytesIO(respuesta_sin_periodos.data)).active
+    ids_sin_periodos = {
+        fila[0] for fila in hoja_sin_periodos.iter_rows(min_row=2, values_only=True)
+    }
+    check(
+        "un rango sin períodos no incluye la asignación",
+        payload["identificacion"] not in ids_sin_periodos,
+        str(ids_sin_periodos),
+    )
+
+    respuesta = client.get("/api/reportes/informe-por-fechas", headers=auth_th)
+    check(
+        "el informe por fechas exige inicio y fin",
+        respuesta.status_code == 400
+        and (respuesta.get_json() or {}).get("code") == "RANGO_FECHAS_REQUERIDO",
+        f"{respuesta.status_code} {(respuesta.get_json() or {}).get('code')}",
+    )
+    respuesta = client.get(
+        f"/api/reportes/informe-por-fechas?inicio={(hoy + timedelta(days=1)).isoformat()}&fin={hoy.isoformat()}",
+        headers=auth_th,
+    )
+    check(
+        "el informe por fechas rechaza un rango invertido",
+        respuesta.status_code == 400
+        and (respuesta.get_json() or {}).get("code") == "RANGO_FECHAS_INVALIDO",
+        f"{respuesta.status_code} {(respuesta.get_json() or {}).get('code')}",
+    )
 
     # ------------------------------------------------------------------
     print("\n================ RESUMEN ================")

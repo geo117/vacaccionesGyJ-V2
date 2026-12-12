@@ -50,6 +50,7 @@ from filial import filtrar_por_filial
 from notifications import NotificationService
 from plazos import debe_aplicar_corte
 from reports import (
+    generar_informe_por_fechas_excel,
     generar_informe_vacaciones_excel,
     generar_pdf_reporte_vacaciones,
     generar_plano_unoee,
@@ -512,6 +513,7 @@ def create_app(settings: Settings | None = None) -> Flask:
                     "GET    /api/reportes/planilla",
                     "GET    /api/reportes/plano-unoee",
                     "GET    /api/reportes/informe-vacaciones",
+                    "GET    /api/reportes/informe-por-fechas",
                     "GET    /api/notificaciones",
                     "GET    /api/usuarios",
                     "POST   /api/usuarios",
@@ -1273,28 +1275,13 @@ def create_app(settings: Settings | None = None) -> Flask:
         )
         return _enviar_archivo(xlsx_bytes, nombre, XLSX_MIME)
 
-    @app.get("/api/reportes/informe-vacaciones")
-    @require_talento_humano
-    def exportar_informe_vacaciones():
-        """Informe en Excel de las vacaciones registradas.
+    def _filas_informe() -> list[dict[str, Any]]:
+        """Asignaciones visibles para la sesión, con los filtros del informe.
 
-        Se arma con la tabla ``dbo.asignacion_vacaciones`` —no con la vista de
-        colaboradores—, así que incluye exactamente lo que está grabado, aunque
-        un colaborador ya no aparezca en la plantilla. Lleva las columnas de la
-        tabla menos los campos internos de auditoría y decisión:
-        ``fecha_registro``, ``fecha_update``, ``th_asignacion``,
-        ``aprobacion_rechazo_f1..f3`` y ``estado_asignacion``.
-
-        Filtros opcionales:
-
-        * ``?unes=``: acota a esa unidad (acepta ``106`` y ``2-106``). Talento
-          Humano y el admin pueden pedirla; para el resto manda la UNES de la
-          sesión, igual que en los demás reportes.
-        * ``?area=``: acota por el área de la cédula según el archivo de áreas
-          de la empresa (GyJ o Colmena). El admin reúne las dos listas.
-
-        ``empresa_para_tablero()`` mantiene el alcance por compañía de Talento
-        Humano; el admin recibe las asignaciones de todas las empresas.
+        Aplica el alcance por empresa de Talento Humano, el filtro por UNES y el
+        filtro por área. Es el mismo conjunto para el informe general y para el
+        informe por rango de fechas; la ruta de fechas lo acota después por los
+        períodos de vacaciones.
         """
         unes_filtro = _unes_para_reporte()
         area_filtro = " ".join(str(request.args.get("area") or "").split())
@@ -1330,10 +1317,107 @@ def create_app(settings: Settings | None = None) -> Flask:
                 if indice.area_de(fila.get("identificacion")) == area_filtro
             ]
 
+        return filas
+
+    @app.get("/api/reportes/informe-vacaciones")
+    @require_talento_humano
+    def exportar_informe_vacaciones():
+        """Informe en Excel de las vacaciones registradas.
+
+        Se arma con la tabla ``dbo.asignacion_vacaciones`` —no con la vista de
+        colaboradores—, así que incluye exactamente lo que está grabado, aunque
+        un colaborador ya no aparezca en la plantilla. Lleva las columnas de la
+        tabla menos los campos internos de auditoría y decisión:
+        ``fecha_registro``, ``fecha_update``, ``th_asignacion``,
+        ``aprobacion_rechazo_f1..f3`` y ``estado_asignacion``.
+
+        Filtros opcionales:
+
+        * ``?unes=``: acota a esa unidad (acepta ``106`` y ``2-106``). Talento
+          Humano y el admin pueden pedirla; para el resto manda la UNES de la
+          sesión, igual que en los demás reportes.
+        * ``?area=``: acota por el área de la cédula según el archivo de áreas
+          de la empresa (GyJ o Colmena). El admin reúne las dos listas.
+
+        ``empresa_para_tablero()`` mantiene el alcance por compañía de Talento
+        Humano; el admin recibe las asignaciones de todas las empresas.
+        """
+        filas = _filas_informe()
         xlsx_bytes = generar_informe_vacaciones_excel(filas)
         return _enviar_archivo(
             xlsx_bytes, "informe_vacaciones.xlsx", XLSX_MIME
         )
+
+    @app.get("/api/reportes/informe-por-fechas")
+    @require_talento_humano
+    def exportar_informe_por_fechas():
+        """Volcado de ``dbo.asignacion_vacaciones`` para un rango de fechas.
+
+        ``?inicio=`` y ``?fin=`` son obligatorios y se comparan contra los
+        **períodos de vacaciones** de la asignación (``periodo1_fecha1``...
+        ``periodo3_fecha2``). Se incluye el colaborador cuando al menos uno de
+        sus tres períodos se cruza con el rango. El Excel lleva las columnas que
+        pidió el negocio, incluidos los campos de auditoría y las decisiones por
+        período.
+
+        También acepta los filtros opcionales ``?unes=`` y ``?area=`` con el
+        mismo alcance por empresa y por rol que el informe general.
+        """
+        inicio_texto = str(request.args.get("inicio") or "").strip()
+        fin_texto = str(request.args.get("fin") or "").strip()
+        if not inicio_texto or not fin_texto:
+            return fail(
+                "Indica la fecha inicial y la fecha final del rango.",
+                code="RANGO_FECHAS_REQUERIDO",
+                status=400,
+            )
+        try:
+            inicio = date.fromisoformat(inicio_texto)
+            fin = date.fromisoformat(fin_texto)
+        except ValueError:
+            return fail(
+                "El rango de fechas no es válido. Usa el formato aaaa-mm-dd.",
+                code="RANGO_FECHAS_INVALIDO",
+                status=400,
+            )
+        if fin < inicio:
+            return fail(
+                "La fecha final no puede ser anterior a la fecha inicial.",
+                code="RANGO_FECHAS_INVALIDO",
+                status=400,
+            )
+
+        def _fecha_de_periodo(valor: Any) -> date | None:
+            texto = str(valor or "").strip()
+            if not texto:
+                return None
+            try:
+                return date.fromisoformat(texto[:10])
+            except ValueError:
+                return None
+
+        filas = []
+        for fila in _filas_informe():
+            for periodo in fila.get("periodos") or []:
+                periodo = periodo or {}
+                inicio_periodo = _fecha_de_periodo(periodo.get("inicio"))
+                fin_periodo = _fecha_de_periodo(periodo.get("fin"))
+                if inicio_periodo is None or fin_periodo is None:
+                    continue
+                # Basta con que un período se cruce con el rango: puede empezar
+                # antes y terminar dentro, empezar dentro y terminar después, o
+                # contenerlo por completo.
+                if inicio_periodo <= fin and fin_periodo >= inicio:
+                    filas.append(fila)
+                    break
+
+        xlsx_bytes = generar_informe_por_fechas_excel(filas)
+        return _enviar_archivo(
+            xlsx_bytes,
+            "informe_por_fechas.xlsx",
+            XLSX_MIME,
+        )
+
 
     # -- notificaciones -----------------------------------------------------
 

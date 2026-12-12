@@ -76,6 +76,28 @@ _COLUMNAS = (
 _SELECT_TODAS = f"SELECT {_COLUMNAS} FROM {TABLA} ORDER BY fecha_registro DESC, id DESC"
 _SELECT_UNA = f"SELECT {_COLUMNAS} FROM {TABLA} WHERE id = ?"
 
+# La cédula se compara normalizada, igual que en `filial.normalizar_cedula`:
+# sin espacios y sin la parte decimal que arrastran algunos registros históricos
+# (``1015407464.0``). Así una asignación nueva encuentra la que ya existe y no
+# se crea una segunda fila para el mismo colaborador.
+_CEDULA_NORMALIZADA = (
+    "LTRIM(RTRIM(CASE WHEN CHARINDEX('.', identificacion) > 0 "
+    "THEN LEFT(identificacion, CHARINDEX('.', identificacion) - 1) "
+    "ELSE identificacion END))"
+)
+_SELECT_POR_IDENTIFICACION = (
+    f"SELECT {_COLUMNAS} FROM {TABLA} "
+    f"WHERE {_CEDULA_NORMALIZADA} = ? "
+    "ORDER BY fecha_registro DESC, id DESC"
+)
+# ``UPDLOCK/HOLDLOCK`` serializa dos altas simultáneas del mismo colaborador:
+# sin el bloqueo, dos peticiones podrían no ver la fila y ambas insertarían.
+_SELECT_ID_POR_IDENTIFICACION = (
+    f"SELECT TOP 1 id FROM {TABLA} WITH (UPDLOCK, HOLDLOCK) "
+    f"WHERE {_CEDULA_NORMALIZADA} = ? "
+    "ORDER BY fecha_registro DESC, id DESC"
+)
+
 _INSERT = (
     f"INSERT INTO {TABLA} ("
     "identificacion, empleado, cargo, desc_unes, unes, correo, estado_asignacion, "
@@ -101,6 +123,24 @@ _UPDATE_PERIODOS = (
     "fecha_regreso = ?, fecha_reintegro_lab = ?, total_dias_empleado = ?, dias_a_corte = ?, "
     "estado_asignacion = ?, motivo_rechazo = NULL, "
     "th_asignacion = ?, fecha_update = GETDATE() "
+    "WHERE id = ?"
+)
+
+# Alta repetida del mismo colaborador: en lugar de insertar otra fila se
+# reemplazan sus datos y períodos. Es la misma operación que un alta nueva, pero
+# conserva el radicado (`id`) y `fecha_registro`; la decisión anterior se limpia
+# porque las fechas cambiaron.
+_UPDATE_ASIGNACION = (
+    f"UPDATE {TABLA} SET "
+    "identificacion = ?, empleado = ?, cargo = ?, desc_unes = ?, unes = ?, correo = ?, "
+    "estado_asignacion = ?, dias_a_corte = ?, observaciones = ?, "
+    "periodo1_fecha1 = ?, periodo1_fecha2 = ?, periodo1_dias1 = ?, "
+    "periodo2_fecha1 = ?, periodo2_fecha2 = ?, periodo2_dias2 = ?, "
+    "periodo3_fecha1 = ?, periodo3_fecha2 = ?, periodo3_dias3 = ?, "
+    "aprobacion_rechazo_f1 = NULL, aprobacion_rechazo_f2 = NULL, "
+    "aprobacion_rechazo_f3 = NULL, "
+    "fecha_regreso = ?, fecha_reintegro_lab = ?, total_dias_empleado = ?, "
+    "motivo_rechazo = NULL, th_asignacion = ?, fecha_update = GETDATE() "
     "WHERE id = ?"
 )
 
@@ -564,8 +604,43 @@ class AssignmentRepository:
         filas = self._database.query_named(_SELECT_UNA, (assignment_id,))
         return fila_a_dict(filas[0]) if filas else None
 
-    def crear(self, datos: dict[str, Any], periodos: list[dict[str, Any]], total: int, fecha_regreso: date, th: str) -> int:
-        valores = (
+    def listar_por_identificacion(self, identificacion: str) -> list[dict[str, Any]]:
+        """Asignaciones del colaborador, de la más reciente a la más antigua.
+
+        La comparación es por cédula normalizada, no por el texto crudo: un
+        registro histórico pudo guardarse como ``1015407464.0`` y la vista
+        devolver ``1015407464``.
+        """
+        clave = normalizar_cedula(identificacion)
+        if not clave:
+            return []
+        return [
+            fila_a_dict(fila)
+            for fila in self._database.query_named(
+                _SELECT_POR_IDENTIFICACION, (clave,), limit=0
+            )
+        ]
+
+    def crear(
+        self,
+        datos: dict[str, Any],
+        periodos: list[dict[str, Any]],
+        total: int,
+        fecha_regreso: date,
+        th: str,
+    ) -> tuple[int, bool]:
+        """Registra o reemplaza la asignación del colaborador.
+
+        Devuelve ``(id, creada)``. Si ya existe una asignación para la misma
+        cédula se **actualiza** en lugar de insertar otra fila: dos peticiones
+        del mismo alta (un doble clic, un reintento de la red o volver a
+        programar las fechas) no pueden dejar registros duplicados en la base.
+
+        La búsqueda y la escritura van en la misma transacción y con
+        ``UPDLOCK/HOLDLOCK`` para que dos altas simultáneas tampoco se cuelen
+        entre el ``SELECT`` y el ``INSERT``.
+        """
+        datos_comunes = (
             datos["identificacion"],
             datos["empleado"],
             datos["cargo"],
@@ -578,6 +653,9 @@ class AssignmentRepository:
             periodos[0]["inicio"], periodos[0]["fin"], periodos[0]["dias"],
             periodos[1]["inicio"], periodos[1]["fin"], periodos[1]["dias"],
             periodos[2]["inicio"], periodos[2]["fin"], periodos[2]["dias"],
+        )
+        valores_alta = (
+            *datos_comunes,
             None, None, None,
             fecha_regreso,
             datos.get("fecha_reintegro_lab"),
@@ -587,12 +665,32 @@ class AssignmentRepository:
             datetime.now(),
             datetime.now(),
         )
+        valores_actualizacion = (
+            *datos_comunes,
+            fecha_regreso,
+            datos.get("fecha_reintegro_lab"),
+            total,
+            th,
+        )
+
         with self._database.cursor(commit=True) as cursor:
-            cursor.execute(_INSERT, valores)
+            cursor.execute(
+                _SELECT_ID_POR_IDENTIFICACION,
+                (normalizar_cedula(datos["identificacion"]) or datos["identificacion"],),
+            )
+            existente = cursor.fetchone()
+            if existente is not None:
+                assignment_id = int(existente[0])
+                cursor.execute(
+                    _UPDATE_ASIGNACION, (*valores_actualizacion, assignment_id)
+                )
+                return assignment_id, False
+
+            cursor.execute(_INSERT, valores_alta)
             fila = cursor.fetchone()
         if fila is None:
             raise DatabaseUnavailable("No se pudo registrar la asignación.")
-        return int(fila[0])
+        return int(fila[0]), True
 
     def guardar_periodos(self, assignment_id: int, datos: dict[str, Any], th: str) -> int:
         """Actualiza períodos y **recalcula el resultado** de días a corte.
@@ -687,10 +785,14 @@ class AssignmentService:
         return self._repository.obtener(assignment_id)
 
     def crear(self, payload: dict[str, Any], usuario: Any) -> tuple[int, dict[str, Any]]:
-        """Registra una asignación nueva con sus tres períodos.
+        """Registra una asignación nueva o reemplaza la del colaborador.
 
         Antes de guardar se calcula y se persiste el resultado de
         ``días a corte − días asignados`` en la columna ``dias_a_corte``.
+
+        Si el colaborador ya tiene una asignación, se reutiliza su radicado en
+        lugar de insertar una segunda fila. Así un doble clic, un reintento o
+        volver a programar las fechas no duplica el registro en la base.
         """
         datos = validar_datos_empleado(payload)
         # Para los temporales de Colmena manda el archivo, aunque el cliente
@@ -720,8 +822,12 @@ class AssignmentService:
         # temporales) y el total que el servidor acaba de calcular.
         datos["dias_a_corte"] = round(float(datos["dias_a_corte"]) - float(total), 1)
 
-        nuevo_id = self._repository.crear(datos, periodos, total, fecha_regreso, usuario.nombre)
-        return nuevo_id, self._repository.obtener(nuevo_id) or {}
+        nuevo_id, _ = self._repository.crear(
+            datos, periodos, total, fecha_regreso, usuario.nombre
+        )
+        asignacion = self._repository.obtener(nuevo_id) or {}
+        self._consolidar_duplicados(asignacion, nuevo_id)
+        return nuevo_id, asignacion
 
     def guardar_periodos(self, assignment_id: int, payload: dict[str, Any], usuario: Any) -> dict[str, Any]:
         actual = self._repository.obtener(assignment_id)
@@ -735,7 +841,9 @@ class AssignmentService:
         afectadas = self._repository.guardar_periodos(assignment_id, validado, usuario.nombre)
         if afectadas == 0:
             raise ValidationError("ASIGNACION_NO_EXISTE", "La asignación ya no existe.")
-        return self._repository.obtener(assignment_id) or {}
+        actualizada = self._repository.obtener(assignment_id) or {}
+        self._consolidar_duplicados(actualizada, assignment_id)
+        return actualizada
 
     def registrar_decision(
         self, assignment_id: int, payload: dict[str, Any], usuario: Any
@@ -787,7 +895,9 @@ class AssignmentService:
             th=usuario.nombre,
             decisiones_periodo=decisiones,
         )
-        return self._repository.obtener(assignment_id) or {}
+        actualizada = self._repository.obtener(assignment_id) or {}
+        self._consolidar_duplicados(actualizada, assignment_id)
+        return actualizada
 
     def registrar_decision_periodo(
         self,
@@ -845,7 +955,53 @@ class AssignmentService:
             th=usuario.nombre,
             decisiones_periodo=decisiones,
         )
-        return self._repository.obtener(assignment_id) or {}
+        actualizada = self._repository.obtener(assignment_id) or {}
+        self._consolidar_duplicados(actualizada, assignment_id)
+        return actualizada
+
+    def _consolidar_duplicados(
+        self, actual: dict[str, Any], conservar_id: int
+    ) -> int:
+        """Elimina copias exactas de la misma asignación.
+
+        El sistema mantiene **una asignación por colaborador**. Las versiones
+        anteriores podían insertar una fila nueva al volver a programar las
+        fechas, y esas copias quedaban en la tabla aunque la pantalla mostrara
+        una sola. Al crear, guardar períodos o decidir (también período por
+        período) se limpian las copias que tienen exactamente los mismos
+        períodos y el mismo total, conservando la fila que se acaba de usar.
+
+        Si las fechas difieren no se borra nada: puede ser información distinta
+        y el servidor no puede elegir por su cuenta cuál vale.
+        """
+        periodos_actuales = [
+            (periodo.get("inicio"), periodo.get("fin"), periodo.get("dias"))
+            for periodo in actual.get("periodos") or []
+        ]
+        total_actual = float(actual.get("totalDias") or 0)
+        eliminadas = 0
+        for otra in self._repository.listar_por_identificacion(
+            actual.get("identificacion") or ""
+        ):
+            if int(otra.get("id") or 0) == conservar_id:
+                continue
+            periodos_otra = [
+                (periodo.get("inicio"), periodo.get("fin"), periodo.get("dias"))
+                for periodo in otra.get("periodos") or []
+            ]
+            if periodos_otra != periodos_actuales:
+                continue
+            if float(otra.get("totalDias") or 0) != total_actual:
+                continue
+            eliminadas += self._repository.eliminar(int(otra["id"]))
+        if eliminadas:
+            logger.info(
+                "Se eliminaron %s copias exactas de la asignación %s (%s).",
+                eliminadas,
+                conservar_id,
+                actual.get("identificacion"),
+            )
+        return eliminadas
 
     # -- cruce con el directorio de colaboradores ---------------------------
 

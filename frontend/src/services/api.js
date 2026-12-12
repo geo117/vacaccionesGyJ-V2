@@ -372,6 +372,15 @@ export const reportesApi = {
   informeVacaciones(unes, area) {
     return requestBlob(`/api/reportes/informe-vacaciones${consultaInforme(unes, area)}`)
   },
+  /**
+   * Volcado de la base para un rango de fechas de registro. Comparte los
+   * filtros de UNES y área con el informe general.
+   */
+  informePorFechas(inicio, fin, unes, area) {
+    return requestBlob(
+      `/api/reportes/informe-por-fechas${consultaInforme(unes, area, inicio, fin)}`,
+    )
+  },
 }
 
 function consultaUnes(unes) {
@@ -380,12 +389,16 @@ function consultaUnes(unes) {
 }
 
 /** Query string del informe: omite los filtros vacíos. */
-function consultaInforme(unes, area) {
+function consultaInforme(unes, area, inicio, fin) {
   const parametros = new URLSearchParams()
   const unesLimpia = String(unes ?? '').trim()
   const areaLimpia = String(area ?? '').trim()
+  const inicioLimpio = String(inicio ?? '').trim()
+  const finLimpio = String(fin ?? '').trim()
   if (unesLimpia) parametros.set('unes', unesLimpia)
   if (areaLimpia) parametros.set('area', areaLimpia)
+  if (inicioLimpio) parametros.set('inicio', inicioLimpio)
+  if (finLimpio) parametros.set('fin', finLimpio)
   const consulta = parametros.toString()
   return consulta ? `?${consulta}` : ''
 }

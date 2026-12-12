@@ -69,7 +69,8 @@
  *     el plano general o el de una UNES.
  *   - «Descargar informe de vacaciones» → el informe en Excel con la estructura
  *     de `dbo.asignacion_vacaciones` (sin los campos internos de auditoría y
- *     decisión), en un modal que permite acotar por UNES y por área.
+ *     decisión). El modal lo separa en tres reportes con su propio botón:
+ *     informe general, informe por UNES/área e informe por rango de fechas.
  *
  * El plano y el informe los ven Talento Humano y el admin; el backend además
  * los exige con `@require_talento_humano`, así que ocultar la opción no es el
@@ -230,7 +231,8 @@ export default function AsignacionesPage() {
   const [aprobandoLote, setAprobandoLote] = useState(false)
   const [menuAbierto, setMenuAbierto] = useState(null)
   const [menuDescargaAbierto, setMenuDescargaAbierto] = useState(false)
-  /* Qué documento se está generando: 'planilla' | 'plano' | 'informe' | null. */
+  /* Qué documento se está generando: 'planilla' | 'plano' | 'informe' |
+     'informe-fechas' | null. */
   const [descargando, setDescargando] = useState(null)
   /* Modales de descarga: planilla, plano UNOEE e informe de vacaciones. */
   const [modalPlanillaAbierto, setModalPlanillaAbierto] = useState(false)
@@ -369,14 +371,15 @@ export default function AsignacionesPage() {
   /**
    * Descarga un documento generado por el servidor.
    *
-   * `tipo` es `'planilla'` (PDF), `'plano'` (Excel UNOEE) o `'informe'` (Excel
-   * de vacaciones registradas). `unes` es opcional y `area` sólo aplica al
-   * informe: sin filtros, el servidor decide el alcance —la UNES de la sesión
-   * para la planilla, o todos los registros para el plano y el informe—.
+   * `tipo` es `'planilla'` (PDF), `'plano'` (Excel UNOEE), `'informe'` (Excel
+   * de vacaciones registradas) o `'informe-fechas'` (volcado de la base para un
+   * rango de fechas). `unes` es opcional y `area` sólo aplica a los informes;
+   * `inicio` y `fin` sólo al informe por fechas.
    */
-  async function ejecutarDescarga({ tipo, unes, area }) {
+  async function ejecutarDescarga({ tipo, unes, area, inicio, fin }) {
     const esPlano = tipo === 'plano'
-    const esInforme = tipo === 'informe'
+    const esInformeFechas = tipo === 'informe-fechas'
+    const esInforme = tipo === 'informe' || esInformeFechas
     const esExcel = esPlano || esInforme
 
     setDescargando(tipo)
@@ -385,9 +388,11 @@ export default function AsignacionesPage() {
       ...SWAL_BASE,
       title: esPlano
         ? 'Generando el plano UNOEE…'
-        : esInforme
-          ? 'Generando el informe…'
-          : 'Generando la planilla…',
+        : esInformeFechas
+          ? 'Generando el informe por fechas…'
+          : esInforme
+            ? 'Generando el informe…'
+            : 'Generando la planilla…',
       allowOutsideClick: false,
       didOpen: () => Swal.showLoading(),
     })
@@ -395,17 +400,21 @@ export default function AsignacionesPage() {
     try {
       const { blob, filename } = esPlano
         ? await reportesApi.planoUnoee(unes)
-        : esInforme
-          ? await reportesApi.informeVacaciones(unes, area)
-          : await reportesApi.planilla(unes)
+        : esInformeFechas
+          ? await reportesApi.informePorFechas(inicio, fin, unes, area)
+          : esInforme
+            ? await reportesApi.informeVacaciones(unes, area)
+            : await reportesApi.planilla(unes)
 
       const nombre =
         filename ||
         (esPlano
           ? 'plano_vacaciones.xlsx'
-          : esInforme
-            ? 'informe_vacaciones.xlsx'
-            : 'planilla_vacaciones.pdf')
+          : esInformeFechas
+            ? 'informe_por_fechas.xlsx'
+            : esInforme
+              ? 'informe_vacaciones.xlsx'
+              : 'planilla_vacaciones.pdf')
       descargarBlob(blob, nombre)
 
       await Swal.fire({
@@ -470,18 +479,22 @@ export default function AsignacionesPage() {
     await ejecutarDescarga({ tipo: 'plano', unes: unes || undefined })
   }
 
-  /** «Descargar informe de vacaciones»: abre el modal con filtros de UNES y área. */
+  /** «Descargar informe de vacaciones»: abre el modal con filtros y rango de fechas. */
   function abrirDescargarInforme() {
     setMenuDescargaAbierto(false)
     setModalInformeAbierto(true)
   }
 
-  async function descargarInforme({ unes, area }) {
+  async function descargarInforme({ reporte, unes, area, inicio, fin }) {
     setModalInformeAbierto(false)
+    const porFechas = reporte === 'fechas'
+    const conFiltros = reporte === 'filtrado'
     await ejecutarDescarga({
-      tipo: 'informe',
-      unes: unes || undefined,
-      area: area || undefined,
+      tipo: porFechas ? 'informe-fechas' : 'informe',
+      unes: conFiltros ? unes || undefined : undefined,
+      area: conFiltros ? area || undefined : undefined,
+      inicio: porFechas ? inicio : undefined,
+      fin: porFechas ? fin : undefined,
     })
   }
 

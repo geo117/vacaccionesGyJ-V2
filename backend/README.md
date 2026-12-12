@@ -208,6 +208,7 @@ la interfaz.
 | `GET` | `/api/reportes/planilla` | Sesión | Planilla de vacaciones en PDF (plantilla institucional). Filtra por la UNES pedida (`?unes=`) o por la de la sesión. Quien entra con UNES sólo puede generarla cuando todas las vacaciones de su UNES están aprobadas |
 | `GET` | `/api/reportes/plano-unoee` | **Talento Humano o admin** | Plano UNOEE en Excel sobre la plantilla oficial |
 | `GET` | `/api/reportes/informe-vacaciones` | **Talento Humano o admin** | Informe de vacaciones en Excel con la estructura de `dbo.asignacion_vacaciones` (sin `fecha_registro`, `fecha_update`, `th_asignacion`, `aprobacion_rechazo_f1..f3` ni `estado_asignacion`). Filtros opcionales `?unes=` y `?area=`; el archivo se llama `informe_vacaciones.xlsx` |
+| `GET` | `/api/reportes/informe-por-fechas` | **Talento Humano o admin** | Volcado de `dbo.asignacion_vacaciones` para las asignaciones con al menos un período de vacaciones que se cruce con `?inicio=` y `?fin=` (obligatorios). Incluye identificación, datos del colaborador, períodos, totales, fechas de auditoría y decisiones por período. Acepta `?unes=` y `?area=`; el archivo se llama `informe_por_fechas.xlsx` |
 | `GET` | `/api/notificaciones` | Sesión | Bandeja del cargo: Talento Humano y admin ven todas; los demás, las de la UNES de su sesión |
 | `GET` | `/api/notificaciones/mias` | Sesión | Avisos generados por quien consulta (`usuario_id`) |
 | `GET` | `/api/usuarios` | **Admin** | Usuarios registrados, con su estado |
@@ -514,6 +515,19 @@ el cliente: recalcula los días de cada período (contando ambos extremos) y su
 suma. Si se confiara en el número del navegador, cualquiera podría guardar
 "0 días" para un período de dos semanas. También rechaza rangos invertidos
 (`RANGO_INVERTIDO`) y períodos que se cruzan (`PERIODOS_CRUZADOS`).
+
+### Una sola asignación por colaborador
+
+`POST /api/asignaciones` es idempotente por cédula: si el colaborador ya tiene
+una asignación, se actualiza esa misma fila (mismo radicado) en lugar de
+insertar otra. La búsqueda normaliza la cédula (`1015407464.0` →
+`1015407464`) y la comprobación y la escritura van en la misma transacción con
+bloqueo, de modo que dos altas simultáneas tampoco duplican el registro.
+
+Al crear, al guardar períodos y al decidir —también en la decisión por
+período— se eliminan las copias **exactas** que hubieran quedado de versiones
+anteriores (mismos períodos y mismo total). Si las fechas difieren no se borra
+nada: el servidor no puede elegir por su cuenta qué programación vale.
 
 ### La decisión por período
 

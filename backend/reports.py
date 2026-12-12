@@ -13,9 +13,12 @@ vista de asignaciones:
 * :func:`generar_informe_vacaciones_excel` vuelca las asignaciones registradas
   con la estructura de ``dbo.asignacion_vacaciones`` (sin los campos internos
   de auditoría y decisión) en un libro de Excel.
+* :func:`generar_informe_por_fechas_excel` hace el volcado directo de las
+  columnas de la tabla para las asignaciones con algún período de vacaciones
+  dentro de un rango de fechas.
 
-Ninguna de las tres toca la base de datos: reciben filas **ya resueltas** y
-devuelven bytes o escriben en un destino. Quién ve qué —el filtro por UNES y por
+Ninguna de estas funciones toca la base de datos: reciben filas **ya resueltas**
+y devuelven bytes o escriben en un destino. Quién ve qué —el filtro por UNES y por
 área, y el cargo de Talento Humano para el plano y el informe— lo decide la ruta
 en :mod:`app`, que es donde vive el control de acceso.
 
@@ -559,6 +562,34 @@ def generar_plano_unoee(filas: Sequence[Any], template_path: Any = None) -> byte
 # Informe de vacaciones (Excel, estructura de dbo.asignacion_vacaciones)
 # --------------------------------------------------------------------------
 
+# Informe por rango de fechas: volcado directo de las columnas que pidió el
+# negocio, en ese orden. Incluye los campos de auditoría y la decisión de cada
+# período, que el informe general omite.
+INFORME_POR_FECHAS_COLUMNAS = (
+    "identificacion",
+    "empleado",
+    "cargo",
+    "desc_unes",
+    "unes",
+    "dias_a_corte",
+    "periodo1_fecha1",
+    "periodo1_fecha2",
+    "periodo1_dias1",
+    "periodo2_fecha1",
+    "periodo2_fecha2",
+    "periodo2_dias2",
+    "periodo3_fecha1",
+    "periodo3_fecha2",
+    "periodo3_dias3",
+    "total_dias_empleado",
+    "fecha_registro",
+    "fecha_update",
+    "fecha_reintegro_lab",
+    "aprobacion_rechazo_f1",
+    "aprobacion_rechazo_f2",
+    "aprobacion_rechazo_f3",
+)
+
 # Columnas de ``dbo.asignacion_vacaciones`` que lleva el informe, en el orden de
 # la tabla. Se omiten los campos internos que no aportan al informe:
 # ``fecha_registro``, ``fecha_update``, ``th_asignacion``,
@@ -596,6 +627,11 @@ _INFORME_ALIAS = {
     "fecha_reintegro_lab": "fechaReintegroLab",
     "total_dias_empleado": "totalDias",
     "motivo_rechazo": "motivoRechazo",
+    "fecha_registro": "fechaRegistro",
+    "fecha_update": "fechaUpdate",
+    "aprobacion_rechazo_f1": "aprobacionRechazoF1",
+    "aprobacion_rechazo_f2": "aprobacionRechazoF2",
+    "aprobacion_rechazo_f3": "aprobacionRechazoF3",
 }
 
 _INFORME_FECHAS = frozenset(
@@ -610,6 +646,10 @@ _INFORME_FECHAS = frozenset(
         "fecha_reintegro_lab",
     }
 )
+
+# Campos de auditoría: son instantes, no sólo fechas. Se escriben como fecha y
+# hora para no perder la información que guarda la tabla.
+_INFORME_FECHAS_HORA = frozenset({"fecha_registro", "fecha_update"})
 
 _INFORME_FORMATOS = {
     "id": "0",
@@ -634,6 +674,11 @@ _INFORME_ANCHOS = {
     "fecha_reintegro_lab": 18,
     "total_dias_empleado": 16,
     "motivo_rechazo": 45,
+    "fecha_registro": 20,
+    "fecha_update": 20,
+    "aprobacion_rechazo_f1": 20,
+    "aprobacion_rechazo_f2": 20,
+    "aprobacion_rechazo_f3": 20,
 }
 
 _MAX_CELDA_EXCEL = 32_767
@@ -653,6 +698,23 @@ def _a_fecha_excel(valor: Any) -> Any:
         return date.fromisoformat(texto[:10])
     except ValueError:
         return texto
+
+
+def _a_fecha_hora_excel(valor: Any) -> Any:
+    """Instante ISO de la API → ``datetime`` sin zona horaria para Excel."""
+    if valor in (None, ""):
+        return None
+    if isinstance(valor, datetime):
+        return valor.replace(tzinfo=None)
+    if isinstance(valor, date):
+        return datetime(valor.year, valor.month, valor.day)
+    texto = str(valor).strip()
+    try:
+        instante = datetime.fromisoformat(texto.replace("Z", "+00:00"))
+    except ValueError:
+        return texto
+    # openpyxl no admite ``datetime`` con zona horaria.
+    return instante.replace(tzinfo=None)
 
 
 def _texto_excel(valor: Any) -> str | None:
@@ -678,6 +740,8 @@ def _valor_informe(fila: Any, columna: str) -> Any:
     else:
         valor = fila.get(_INFORME_ALIAS.get(columna, columna))
 
+    if columna in _INFORME_FECHAS_HORA:
+        return _a_fecha_hora_excel(valor)
     if columna in _INFORME_FECHAS:
         return _a_fecha_excel(valor)
     if columna in _INFORME_FORMATOS:
@@ -685,26 +749,24 @@ def _valor_informe(fila: Any, columna: str) -> Any:
     return _texto_excel(valor)
 
 
-def generar_informe_vacaciones_excel(filas: Sequence[Any]) -> bytes:
-    """Genera el informe de vacaciones en Excel.
+def _generar_libro_informe(
+    filas: Sequence[Any], columnas: Sequence[str], titulo: str
+) -> bytes:
+    """Escribe un libro de informe con las columnas y el formato comunes.
 
-    Una fila por asignación registrada, con las columnas de
-    ``dbo.asignacion_vacaciones`` que sí hacen parte del informe (ver
-    :data:`INFORME_VACACIONES_COLUMNAS`). Las fechas se escriben como fechas de
-    Excel y los días como números, para que la hoja se pueda ordenar, filtrar y
-    sumar sin conversiones.
-
-    Recibe las filas **ya filtradas** por la ruta (UNES, área y empresa) y
-    devuelve los bytes del libro.
+    Las fechas se escriben como fechas de Excel, los instantes de auditoría como
+    fecha y hora, y los días como números, para que la hoja se pueda ordenar,
+    filtrar y sumar sin conversiones. El encabezado lleva el azul institucional
+    y el filtro de la primera fila.
     """
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
-    columnas = list(INFORME_VACACIONES_COLUMNAS)
+    columnas = list(columnas)
     libro = Workbook()
     hoja = libro.active
-    hoja.title = "Informe vacaciones"
+    hoja.title = titulo
 
     hoja.append(columnas)
 
@@ -731,7 +793,12 @@ def generar_informe_vacaciones_excel(filas: Sequence[Any]) -> bytes:
         hoja.column_dimensions[letra].width = _INFORME_ANCHOS.get(
             columna, max(12, min(40, len(columna) + 2))
         )
-        if columna in _INFORME_FECHAS:
+        if columna in _INFORME_FECHAS_HORA:
+            for (celda,) in hoja.iter_rows(
+                min_row=2, max_row=ultima_fila, min_col=indice, max_col=indice
+            ):
+                celda.number_format = "DD/MM/YYYY HH:MM"
+        elif columna in _INFORME_FECHAS:
             for (celda,) in hoja.iter_rows(
                 min_row=2, max_row=ultima_fila, min_col=indice, max_col=indice
             ):
@@ -742,8 +809,38 @@ def generar_informe_vacaciones_excel(filas: Sequence[Any]) -> bytes:
             ):
                 celda.number_format = _INFORME_FORMATOS[columna]
 
-    logger.info("Generando el informe de vacaciones con %d fila(s).", len(filas))
+    logger.info("Generando %s con %d fila(s).", titulo, len(filas))
     buffer = io.BytesIO()
     libro.save(buffer)
     buffer.seek(0)
     return buffer.getvalue()
+
+
+def generar_informe_vacaciones_excel(filas: Sequence[Any]) -> bytes:
+    """Genera el informe de vacaciones en Excel.
+
+    Una fila por asignación registrada, con las columnas de
+    ``dbo.asignacion_vacaciones`` que sí hacen parte del informe (ver
+    :data:`INFORME_VACACIONES_COLUMNAS`). Las fechas se escriben como fechas de
+    Excel y los días como números, para que la hoja se pueda ordenar, filtrar y
+    sumar sin conversiones.
+
+    Recibe las filas **ya filtradas** por la ruta (UNES, área y empresa) y
+    devuelve los bytes del libro.
+    """
+    return _generar_libro_informe(
+        filas, INFORME_VACACIONES_COLUMNAS, "Informe vacaciones"
+    )
+
+
+def generar_informe_por_fechas_excel(filas: Sequence[Any]) -> bytes:
+    """Genera el volcado de la tabla para un rango de fechas de los períodos.
+
+    Lleva exactamente las columnas de :data:`INFORME_POR_FECHAS_COLUMNAS`, en
+    ese orden, incluidas las decisiones por período y las fechas de auditoría.
+    Recibe las filas **ya filtradas** por la ruta, que incluye las asignaciones
+    con al menos un período de vacaciones dentro del rango.
+    """
+    return _generar_libro_informe(
+        filas, INFORME_POR_FECHAS_COLUMNAS, "Informe por fechas"
+    )

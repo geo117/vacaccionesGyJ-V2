@@ -139,6 +139,15 @@ opción abre su propio modal:
   `aprobacion_rechazo_f1..f3` y `estado_asignacion`). `DescargarInformeModal`
   permite acotarlo por **UNES** y por **área**; «Todas» deja el informe completo.
   También es **para Talento Humano y admin** y el backend lo exige con `403`.
+* **Informe por rango de fechas** en **Excel**
+  (`/api/reportes/informe-por-fechas`). `DescargarInformeModal` reúne tres
+  secciones, cada una con su propio botón: **informe general**, **informe por
+  UNES y área** e **informe por rango de fechas**. El último pide **fecha
+  inicial** y **fecha final** y descarga las asignaciones con al menos un
+  período de vacaciones dentro del rango, con los campos de la tabla que pidió
+  el negocio (identificación, empleado, cargo, UNES, períodos, totales, fechas
+  de auditoría y decisiones por período). El archivo se llama
+  `informe_por_fechas.xlsx`.
 
 El desplegable de UNES se arma con las UNES de la tabla, ya cargadas
 (`opcionesUnes`), así que no hay una petición extra. El de áreas usa la lista que
