@@ -207,6 +207,7 @@ la interfaz.
 | `POST` | `/api/asignaciones/{id}/periodos/{n}/decision` | **Talento Humano o admin** | Aprueba o rechaza un período concreto y recalcula el estado |
 | `GET` | `/api/reportes/planilla` | Sesión | Planilla de vacaciones en PDF (plantilla institucional). Filtra por la UNES pedida (`?unes=`) o por la de la sesión. Quien entra con UNES sólo puede generarla cuando todas las vacaciones de su UNES están aprobadas |
 | `GET` | `/api/reportes/plano-unoee` | **Talento Humano o admin** | Plano UNOEE en Excel sobre la plantilla oficial |
+| `GET` | `/api/reportes/informe-vacaciones` | **Talento Humano o admin** | Informe de vacaciones en Excel con la estructura de `dbo.asignacion_vacaciones` (sin `fecha_registro`, `fecha_update`, `th_asignacion`, `aprobacion_rechazo_f1..f3` ni `estado_asignacion`). Filtros opcionales `?unes=` y `?area=`; el archivo se llama `informe_vacaciones.xlsx` |
 | `GET` | `/api/notificaciones` | Sesión | Bandeja del cargo: Talento Humano y admin ven todas; los demás, las de la UNES de su sesión |
 | `GET` | `/api/notificaciones/mias` | Sesión | Avisos generados por quien consulta (`usuario_id`) |
 | `GET` | `/api/usuarios` | **Admin** | Usuarios registrados, con su estado |

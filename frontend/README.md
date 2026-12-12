@@ -38,7 +38,7 @@ cuarta que sólo aparece en las filas rechazadas.
 
 | Acción | Qué hace |
 |---|---|
-| **Descargar** (cabecera) | Submenú con dos documentos que genera el servidor con las plantillas oficiales: la **planilla** de vacaciones en PDF y el **plano UNOEE** en Excel. El plano lo ven Talento Humano y el admin. |
+| **Descargar** (cabecera) | Submenú con los documentos que genera el servidor con las plantillas oficiales: la **planilla** de vacaciones en PDF, el **plano UNOEE** en Excel y el **informe de vacaciones** en Excel. El plano y el informe los ven Talento Humano y el admin. |
 | **Ver empleado** | Ficha de consulta: datos del colaborador, los tres períodos con sus días calculados, total, observaciones y motivo de rechazo si lo hay. |
 | **Asignar fechas** | Modal con los tres períodos **en una fila de columnas**, el total como cuarta columna, fecha de ingreso sugerida y observaciones. Queda deshabilitada para quien tenga `act_edicion = 'no'`. |
 | **Aprobar / rechazar** | Modal de decisión. Incluye la tabla de períodos con un menú de tres puntos por fila para **aprobar o rechazar cada período**. El botón **«Rechazar todo»**, a la izquierda del principal, rechaza los tres períodos y activa el campo del motivo completo. Al rechazar períodos sueltos se abre un recuadro con el contador de rechazos y un motivo por período; se guardan concatenados en `motivo_rechazo`. Si **todos** los períodos quedan rechazados, aparece **«Aprobar todo»** para revertir el rechazo y aprobar la asignación completa. |
@@ -119,9 +119,9 @@ mismos datos y no pueden divergir.
 
 ### Las descargas
 
-El botón **Descargar** de la cabecera abre un submenú con dos documentos que arma
-el **servidor** con las plantillas institucionales, no el navegador. Cada opción
-abre su propio modal:
+El botón **Descargar** de la cabecera abre un submenú con los documentos que
+arma el **servidor** con las plantillas institucionales, no el navegador. Cada
+opción abre su propio modal:
 
 * **Planilla** de vacaciones en **PDF** (`/api/reportes/planilla`). Quien ve toda
   la plantilla (Talento Humano y admin) elige la UNES en un desplegable
@@ -133,11 +133,18 @@ abre su propio modal:
   UNES** (con el desplegable). **Para Talento Humano y admin**: además de
   ocultarse la opción a los demás cargos, el backend responde `403` si otro
   cargo llama a la API.
+* **Informe de vacaciones** en **Excel** (`/api/reportes/informe-vacaciones`),
+  con la estructura de `dbo.asignacion_vacaciones` menos los campos internos
+  (`fecha_registro`, `fecha_update`, `th_asignacion`,
+  `aprobacion_rechazo_f1..f3` y `estado_asignacion`). `DescargarInformeModal`
+  permite acotarlo por **UNES** y por **área**; «Todas» deja el informe completo.
+  También es **para Talento Humano y admin** y el backend lo exige con `403`.
 
 El desplegable de UNES se arma con las UNES de la tabla, ya cargadas
-(`opcionesUnes`), así que no hay una petición extra. La búsqueda y el filtro de
-estado del navegador **no viajan**: los documentos son por UNES, que es como
-están definidos.
+(`opcionesUnes`), así que no hay una petición extra. El de áreas usa la lista que
+el servidor devuelve para Talento Humano y el admin (`opcionesArea`). La búsqueda
+y el filtro de estado del navegador **no viajan**: los documentos son por UNES
+(y área, en el informe), que es como están definidos.
 
 El nombre del archivo lo propone el servidor en `Content-Disposition` y
 `src/utils/descargas.js` lo lee (`filename*` con UTF-8 primero, para no perder

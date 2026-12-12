@@ -77,11 +77,11 @@ const ESTADOS = [
 /**
  * Empresas del grupo. El número es el que se guarda en `Usuarios.company` y el
  * que el backend convierte en el primer dígito de `IDCia_CO` para filtrar la
- * plantilla (`2-…`, `3-…`, `4-…`). Coincide con `EMPRESAS` en `backend/users.py`.
+ * plantilla (`2-…`, `1-…`, `4-…`). Coincide con `EMPRESAS` en `backend/users.py`.
  */
 const EMPRESAS = [
   { value: '2', label: 'GyJ Ferreterías' },
-  { value: '3', label: 'Almasa' },
+  { value: '1', label: 'GyJ Ramirez' },
   { value: '4', label: 'Colmena' },
 ]
 

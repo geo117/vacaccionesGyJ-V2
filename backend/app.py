@@ -49,7 +49,11 @@ from employees import (
 from filial import filtrar_por_filial
 from notifications import NotificationService
 from plazos import debe_aplicar_corte
-from reports import generar_pdf_reporte_vacaciones, generar_plano_unoee
+from reports import (
+    generar_informe_vacaciones_excel,
+    generar_pdf_reporte_vacaciones,
+    generar_plano_unoee,
+)
 from security import ValidationError, hash_password, normalize_email, validate_password
 from temporales import anotar_temporales
 from users import (
@@ -507,6 +511,7 @@ def create_app(settings: Settings | None = None) -> Flask:
                     "POST   /api/asignaciones/{id}/periodos/{n}/decision",
                     "GET    /api/reportes/planilla",
                     "GET    /api/reportes/plano-unoee",
+                    "GET    /api/reportes/informe-vacaciones",
                     "GET    /api/notificaciones",
                     "GET    /api/usuarios",
                     "POST   /api/usuarios",
@@ -1267,6 +1272,68 @@ def create_app(settings: Settings | None = None) -> Flask:
             else "plano_vacaciones_general.xlsx"
         )
         return _enviar_archivo(xlsx_bytes, nombre, XLSX_MIME)
+
+    @app.get("/api/reportes/informe-vacaciones")
+    @require_talento_humano
+    def exportar_informe_vacaciones():
+        """Informe en Excel de las vacaciones registradas.
+
+        Se arma con la tabla ``dbo.asignacion_vacaciones`` —no con la vista de
+        colaboradores—, así que incluye exactamente lo que está grabado, aunque
+        un colaborador ya no aparezca en la plantilla. Lleva las columnas de la
+        tabla menos los campos internos de auditoría y decisión:
+        ``fecha_registro``, ``fecha_update``, ``th_asignacion``,
+        ``aprobacion_rechazo_f1..f3`` y ``estado_asignacion``.
+
+        Filtros opcionales:
+
+        * ``?unes=``: acota a esa unidad (acepta ``106`` y ``2-106``). Talento
+          Humano y el admin pueden pedirla; para el resto manda la UNES de la
+          sesión, igual que en los demás reportes.
+        * ``?area=``: acota por el área de la cédula según el archivo de áreas
+          de la empresa (GyJ o Colmena). El admin reúne las dos listas.
+
+        ``empresa_para_tablero()`` mantiene el alcance por compañía de Talento
+        Humano; el admin recibe las asignaciones de todas las empresas.
+        """
+        unes_filtro = _unes_para_reporte()
+        area_filtro = " ".join(str(request.args.get("area") or "").split())
+        filas = servicios().assignments.listar()
+
+        # Talento Humano ve las asignaciones de su empresa; el admin, todas.
+        empresa = empresa_para_tablero()
+        if empresa:
+            prefijo = str(empresa)
+            filas = [
+                fila
+                for fila in filas
+                if (empresa_de_unes(fila.get("unes")) or "2") == prefijo
+            ]
+
+        if unes_filtro:
+            sufijos = unes_del_grupo(unes_filtro)
+            filas = [
+                fila
+                for fila in filas
+                if any(str(fila.get("unes") or "")[-3:] == sufijo for sufijo in sufijos)
+            ]
+
+        if area_filtro:
+            indice = (
+                cargar_indice_admin()
+                if current_user().es_admin
+                else cargar_indice_empresa(current_company())
+            )
+            filas = [
+                fila
+                for fila in filas
+                if indice.area_de(fila.get("identificacion")) == area_filtro
+            ]
+
+        xlsx_bytes = generar_informe_vacaciones_excel(filas)
+        return _enviar_archivo(
+            xlsx_bytes, "informe_vacaciones.xlsx", XLSX_MIME
+        )
 
     # -- notificaciones -----------------------------------------------------
 

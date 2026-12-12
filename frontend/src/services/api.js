@@ -364,11 +364,30 @@ export const reportesApi = {
   planoUnoee(unes) {
     return requestBlob(`/api/reportes/plano-unoee${consultaUnes(unes)}`)
   },
+  /**
+   * Informe de vacaciones en Excel con la estructura de
+   * `dbo.asignacion_vacaciones`. El backend exige Talento Humano o
+   * administración y acepta los filtros opcionales de UNES y área.
+   */
+  informeVacaciones(unes, area) {
+    return requestBlob(`/api/reportes/informe-vacaciones${consultaInforme(unes, area)}`)
+  },
 }
 
 function consultaUnes(unes) {
   const valor = String(unes ?? '').trim()
   return valor ? `?unes=${encodeURIComponent(valor)}` : ''
+}
+
+/** Query string del informe: omite los filtros vacíos. */
+function consultaInforme(unes, area) {
+  const parametros = new URLSearchParams()
+  const unesLimpia = String(unes ?? '').trim()
+  const areaLimpia = String(area ?? '').trim()
+  if (unesLimpia) parametros.set('unes', unesLimpia)
+  if (areaLimpia) parametros.set('area', areaLimpia)
+  const consulta = parametros.toString()
+  return consulta ? `?${consulta}` : ''
 }
 
 export const notificacionesApi = {

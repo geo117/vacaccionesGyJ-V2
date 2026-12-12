@@ -57,7 +57,7 @@
  *
  * Descargas
  * ---------
- * El botón «Descargar» abre un submenú con dos documentos que genera el
+ * El botón «Descargar» abre un submenú con los documentos que genera el
  * **servidor** con las plantillas oficiales:
  *
  *   - «Descargar planilla»    → la planilla de vacaciones en PDF. Quien ve toda
@@ -66,12 +66,15 @@
  *     modal, pero la opción queda desactivada hasta que **todas** las vacaciones
  *     de su UNES estén aprobadas; el backend aplica la misma regla.
  *   - «Descargar plano UNOEE» → el plano en Excel, en un modal que elige entre
- *     el plano general o el de una UNES. Lo ven Talento Humano y el admin; el
- *     backend además lo exige con `@require_talento_humano`, así que ocultar la
- *     opción no es el control.
+ *     el plano general o el de una UNES.
+ *   - «Descargar informe de vacaciones» → el informe en Excel con la estructura
+ *     de `dbo.asignacion_vacaciones` (sin los campos internos de auditoría y
+ *     decisión), en un modal que permite acotar por UNES y por área.
  *
- * La búsqueda y el filtro de estado del navegador no viajan: los documentos son
- * por UNES, que es como están definidos.
+ * El plano y el informe los ven Talento Humano y el admin; el backend además
+ * los exige con `@require_talento_humano`, así que ocultar la opción no es el
+ * control. La búsqueda y el filtro de estado del navegador no viajan: los
+ * documentos son por UNES (y área, en el informe), que es como están definidos.
  */
 
 import { useDeferredValue, useId, useMemo, useState } from 'react'
@@ -85,6 +88,7 @@ import Table from 'react-bootstrap/Table'
 import Swal from 'sweetalert2'
 import AsignarPeriodosModal from '../components/AsignarPeriodosModal'
 import DecisionModal from '../components/DecisionModal'
+import DescargarInformeModal from '../components/DescargarInformeModal'
 import DescargarPlanillaModal from '../components/DescargarPlanillaModal'
 import DescargarPlanoModal from '../components/DescargarPlanoModal'
 import EmpleadoDetalleModal from '../components/EmpleadoDetalleModal'
@@ -226,11 +230,12 @@ export default function AsignacionesPage() {
   const [aprobandoLote, setAprobandoLote] = useState(false)
   const [menuAbierto, setMenuAbierto] = useState(null)
   const [menuDescargaAbierto, setMenuDescargaAbierto] = useState(false)
-  /* Qué documento se está generando: 'planilla' | 'plano' | null. */
+  /* Qué documento se está generando: 'planilla' | 'plano' | 'informe' | null. */
   const [descargando, setDescargando] = useState(null)
-  /* Modales de descarga: planilla (Talento Humano y admin) y plano UNOEE. */
+  /* Modales de descarga: planilla, plano UNOEE e informe de vacaciones. */
   const [modalPlanillaAbierto, setModalPlanillaAbierto] = useState(false)
   const [modalPlanoAbierto, setModalPlanoAbierto] = useState(false)
+  const [modalInformeAbierto, setModalInformeAbierto] = useState(false)
 
   const deferredQuery = useDeferredValue(query)
 
@@ -364,17 +369,25 @@ export default function AsignacionesPage() {
   /**
    * Descarga un documento generado por el servidor.
    *
-   * `tipo` es `'planilla'` (PDF) o `'plano'` (Excel UNOEE). `unes` es opcional:
-   * sin él, el servidor decide el alcance —la UNES de la sesión para la
-   * planilla, o toda la plantilla para el plano—.
+   * `tipo` es `'planilla'` (PDF), `'plano'` (Excel UNOEE) o `'informe'` (Excel
+   * de vacaciones registradas). `unes` es opcional y `area` sólo aplica al
+   * informe: sin filtros, el servidor decide el alcance —la UNES de la sesión
+   * para la planilla, o todos los registros para el plano y el informe—.
    */
-  async function ejecutarDescarga({ tipo, unes }) {
+  async function ejecutarDescarga({ tipo, unes, area }) {
     const esPlano = tipo === 'plano'
+    const esInforme = tipo === 'informe'
+    const esExcel = esPlano || esInforme
+
     setDescargando(tipo)
 
     Swal.fire({
       ...SWAL_BASE,
-      title: esPlano ? 'Generando el plano UNOEE…' : 'Generando la planilla…',
+      title: esPlano
+        ? 'Generando el plano UNOEE…'
+        : esInforme
+          ? 'Generando el informe…'
+          : 'Generando la planilla…',
       allowOutsideClick: false,
       didOpen: () => Swal.showLoading(),
     })
@@ -382,19 +395,30 @@ export default function AsignacionesPage() {
     try {
       const { blob, filename } = esPlano
         ? await reportesApi.planoUnoee(unes)
-        : await reportesApi.planilla(unes)
+        : esInforme
+          ? await reportesApi.informeVacaciones(unes, area)
+          : await reportesApi.planilla(unes)
 
       const nombre =
-        filename || (esPlano ? 'plano_vacaciones.xlsx' : 'planilla_vacaciones.pdf')
+        filename ||
+        (esPlano
+          ? 'plano_vacaciones.xlsx'
+          : esInforme
+            ? 'informe_vacaciones.xlsx'
+            : 'planilla_vacaciones.pdf')
       descargarBlob(blob, nombre)
 
       await Swal.fire({
         ...SWAL_BASE,
         icon: 'success',
-        title: esPlano ? 'Plano descargado' : 'Planilla descargada',
+        title: esPlano
+          ? 'Plano descargado'
+          : esInforme
+            ? 'Informe descargado'
+            : 'Planilla descargada',
         html: `<strong>${nombre}</strong><br /><span style="color:#5a6b7b">${NUMERO.format(
           Math.max(1, Math.round(blob.size / 1024)),
-        )} kB · ábrelo con ${esPlano ? 'Excel' : 'un lector de PDF'}</span>`,
+        )} kB · ábrelo con ${esExcel ? 'Excel' : 'un lector de PDF'}</span>`,
         confirmButtonText: 'Listo',
       })
     } catch (error) {
@@ -407,7 +431,7 @@ export default function AsignacionesPage() {
         // la descarga.
         text:
           error?.code === 'FORBIDDEN_ROLE'
-            ? 'El plano UNOEE está reservado a Talento Humano y administración.'
+            ? 'El plano UNOEE y el informe están reservados a Talento Humano y administración.'
             : mensajeDeError(error),
         confirmButtonText: 'Entendido',
       })
@@ -444,6 +468,21 @@ export default function AsignacionesPage() {
   async function descargarPlano({ unes }) {
     setModalPlanoAbierto(false)
     await ejecutarDescarga({ tipo: 'plano', unes: unes || undefined })
+  }
+
+  /** «Descargar informe de vacaciones»: abre el modal con filtros de UNES y área. */
+  function abrirDescargarInforme() {
+    setMenuDescargaAbierto(false)
+    setModalInformeAbierto(true)
+  }
+
+  async function descargarInforme({ unes, area }) {
+    setModalInformeAbierto(false)
+    await ejecutarDescarga({
+      tipo: 'informe',
+      unes: unes || undefined,
+      area: area || undefined,
+    })
   }
 
   /* -- Acciones ------------------------------------------------------------ */
@@ -757,18 +796,30 @@ export default function AsignacionesPage() {
             overlay={
               <Popover id="menu-descargas" className="acciones__popover">
                 <Popover.Body className="acciones__cuerpo">
-                  {/* El plano UNOEE está reservado a Talento Humano y admin.
-                      Además de ocultarlo aquí, el backend lo exige con 403. */}
+                  {/* El plano UNOEE y el informe están reservados a Talento
+                      Humano y admin. Además de ocultarlos aquí, el backend los
+                      exige con 403. */}
                   {puedeAprobar ? (
-                    <button
-                      type="button"
-                      className="acciones__item"
-                      disabled={descargando !== null}
-                      onClick={abrirDescargarPlano}
-                    >
-                      <Icon name="plano" size={16} />
-                      Descargar plano UNOEE
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="acciones__item"
+                        disabled={descargando !== null}
+                        onClick={abrirDescargarPlano}
+                      >
+                        <Icon name="plano" size={16} />
+                        Descargar plano UNOEE
+                      </button>
+                      <button
+                        type="button"
+                        className="acciones__item"
+                        disabled={descargando !== null}
+                        onClick={abrirDescargarInforme}
+                      >
+                        <Icon name="planilla" size={16} />
+                        Descargar informe de vacaciones
+                      </button>
+                    </>
                   ) : null}
                   <button
                     type="button"
@@ -1376,9 +1427,10 @@ export default function AsignacionesPage() {
         onCrear={handleCrear}
       />
 
-      {/* Descargas: dos modales, uno por documento. El de la planilla se abre
-          para Talento Humano y admin (los demás descargan su UNES directo). La
-          `key` reinicia el estado interno en cada apertura. */}
+      {/* Descargas: un modal por documento. El de la planilla se abre para
+          Talento Humano y admin (los demás descargan su UNES directo); el del
+          plano y el del informe también. La `key` reinicia el estado interno en
+          cada apertura. */}
       <DescargarPlanillaModal
         key={modalPlanillaAbierto ? 'planilla-abierta' : 'planilla-cerrada'}
         show={modalPlanillaAbierto}
@@ -1397,6 +1449,18 @@ export default function AsignacionesPage() {
         descargando={descargando !== null}
         onHide={() => setModalPlanoAbierto(false)}
         onConfirmar={descargarPlano}
+      />
+
+      <DescargarInformeModal
+        key={modalInformeAbierto ? 'informe-abierto' : 'informe-cerrado'}
+        show={modalInformeAbierto}
+        opcionesUnes={opcionesUnes}
+        opcionesArea={opcionesArea}
+        unesInicial={filtroUnes !== 'todas' ? filtroUnes : ''}
+        areaInicial={filtroArea !== 'todas' ? filtroArea : ''}
+        descargando={descargando !== null}
+        onHide={() => setModalInformeAbierto(false)}
+        onConfirmar={descargarInforme}
       />
     </>
   )

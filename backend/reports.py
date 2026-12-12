@@ -1,7 +1,7 @@
-"""Reportes descargables: planilla de vacaciones (PDF) y plano UNOEE (Excel).
+"""Reportes descargables: planilla (PDF), plano UNOEE e informe (Excel).
 
 Estas funciones se extrajeron de ``tomar_funciones_ok.py`` para que vivan en el
-backend modular, junto al resto del dominio. Son las dos descargas que ofrece la
+backend modular, junto al resto del dominio. Son las descargas que ofrece la
 vista de asignaciones:
 
 * :func:`generar_pdf_reporte_vacaciones` reproduce la plantilla institucional
@@ -10,11 +10,14 @@ vista de asignaciones:
 * :func:`generar_plano_excel` escribe la plantilla UNOEE oficial
   (``planos_unoee/ARCHIVO PLANO TNL-VACACIONES.xlsx``) a partir de las filas de
   períodos.
+* :func:`generar_informe_vacaciones_excel` vuelca las asignaciones registradas
+  con la estructura de ``dbo.asignacion_vacaciones`` (sin los campos internos
+  de auditoría y decisión) en un libro de Excel.
 
-Ninguna de las dos toca la base de datos: reciben filas **ya resueltas** y
-devuelven bytes o escriben en un destino. Quién ve qué —el filtro por UNES y el
-cargo de Talento Humano para el plano— lo decide la ruta en :mod:`app`, que es
-donde vive el control de acceso.
+Ninguna de las tres toca la base de datos: reciben filas **ya resueltas** y
+devuelven bytes o escriben en un destino. Quién ve qué —el filtro por UNES y por
+área, y el cargo de Talento Humano para el plano y el informe— lo decide la ruta
+en :mod:`app`, que es donde vive el control de acceso.
 
 Las dependencias ``reportlab`` y ``openpyxl`` se importan dentro de cada función
 para no cargar dos librerías pesadas en el arranque del servicio.
@@ -24,7 +27,7 @@ from __future__ import annotations
 
 import io
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -381,10 +384,12 @@ def generar_pdf_reporte_vacaciones(
         total_tomados = p1_dias + p2_dias + p3_dias
         saldo_final = 0 if total_tomados == 0 else (dias_pendientes - total_tomados)
 
-        fecha_regreso = _fmt_date(
-            emp.get("fechaRegreso")
-            or emp.get("fechaIngreso")
-            or emp.get("fecha_regreso")
+        # «Regreso a tu lugar de trabajo» es el reintegro a labores elegido a
+        # mano, que vive en ``asignacion_vacaciones.fecha_reintegro_lab``. No
+        # se usa ``fecha_regreso``: esa es la derivada de los períodos.
+        fecha_reintegro = _fmt_date(
+            emp.get("fechaReintegroLab")
+            or emp.get("fecha_reintegro_lab")
         )
         observaciones = _texto(emp, "observaciones")
 
@@ -410,7 +415,7 @@ def generar_pdf_reporte_vacaciones(
                 Paragraph(html_escape(dia_fam2), cell_nowrap_style),
                 Paragraph(_fmt_num(total_tomados), cell_nowrap_total_style),
                 Paragraph(_fmt_num(saldo_final), cell_nowrap_total_style),
-                Paragraph(html_escape(fecha_regreso), cell_nowrap_style),
+                Paragraph(html_escape(fecha_reintegro), cell_nowrap_style),
                 Paragraph(html_escape(observaciones), cell_left_style),
                 Paragraph("", cell_nowrap_style),
             ]
@@ -546,5 +551,199 @@ def generar_plano_unoee(filas: Sequence[Any], template_path: Any = None) -> byte
     logger.info("Generando el plano UNOEE con %d período(s).", len(filas_plano))
     buffer = io.BytesIO()
     generar_plano_excel(filas_plano, plantilla, buffer)
+    buffer.seek(0)
+    return buffer.getvalue()
+
+
+# --------------------------------------------------------------------------
+# Informe de vacaciones (Excel, estructura de dbo.asignacion_vacaciones)
+# --------------------------------------------------------------------------
+
+# Columnas de ``dbo.asignacion_vacaciones`` que lleva el informe, en el orden de
+# la tabla. Se omiten los campos internos que no aportan al informe:
+# ``fecha_registro``, ``fecha_update``, ``th_asignacion``,
+# ``aprobacion_rechazo_f1``..``f3`` y ``estado_asignacion``.
+INFORME_VACACIONES_COLUMNAS = (
+    "id",
+    "identificacion",
+    "empleado",
+    "cargo",
+    "desc_unes",
+    "unes",
+    "correo",
+    "dias_a_corte",
+    "observaciones",
+    "periodo1_fecha1",
+    "periodo1_fecha2",
+    "periodo1_dias1",
+    "periodo2_fecha1",
+    "periodo2_fecha2",
+    "periodo2_dias2",
+    "periodo3_fecha1",
+    "periodo3_fecha2",
+    "periodo3_dias3",
+    "fecha_regreso",
+    "fecha_reintegro_lab",
+    "total_dias_empleado",
+    "motivo_rechazo",
+)
+
+# Nombres que usa la API para los mismos datos de la tabla.
+_INFORME_ALIAS = {
+    "desc_unes": "descUnes",
+    "dias_a_corte": "diasAUsar",
+    "fecha_regreso": "fechaRegreso",
+    "fecha_reintegro_lab": "fechaReintegroLab",
+    "total_dias_empleado": "totalDias",
+    "motivo_rechazo": "motivoRechazo",
+}
+
+_INFORME_FECHAS = frozenset(
+    {
+        "periodo1_fecha1",
+        "periodo1_fecha2",
+        "periodo2_fecha1",
+        "periodo2_fecha2",
+        "periodo3_fecha1",
+        "periodo3_fecha2",
+        "fecha_regreso",
+        "fecha_reintegro_lab",
+    }
+)
+
+_INFORME_FORMATOS = {
+    "id": "0",
+    "dias_a_corte": "0.0",
+    "periodo1_dias1": "0",
+    "periodo2_dias2": "0",
+    "periodo3_dias3": "0",
+    "total_dias_empleado": "0",
+}
+
+_INFORME_ANCHOS = {
+    "id": 8,
+    "identificacion": 16,
+    "empleado": 32,
+    "cargo": 28,
+    "desc_unes": 30,
+    "unes": 10,
+    "correo": 30,
+    "dias_a_corte": 14,
+    "observaciones": 45,
+    "fecha_regreso": 14,
+    "fecha_reintegro_lab": 18,
+    "total_dias_empleado": 16,
+    "motivo_rechazo": 45,
+}
+
+_MAX_CELDA_EXCEL = 32_767
+
+
+def _a_fecha_excel(valor: Any) -> Any:
+    """Fecha ISO de la API → ``date`` para que Excel la trate como fecha."""
+    if valor in (None, ""):
+        return None
+    if isinstance(valor, datetime):
+        return valor.date()
+    if isinstance(valor, date):
+        return valor
+    texto = str(valor).strip()
+    # La API entrega ``aaaa-mm-dd``; se tolera también un instante ISO.
+    try:
+        return date.fromisoformat(texto[:10])
+    except ValueError:
+        return texto
+
+
+def _texto_excel(valor: Any) -> str | None:
+    """Texto de una celda, recortado al máximo que admite Excel."""
+    if valor is None:
+        return None
+    texto = str(valor)
+    return texto[:_MAX_CELDA_EXCEL]
+
+
+def _valor_informe(fila: Any, columna: str) -> Any:
+    """Valor de una columna del informe a partir de una fila de la API."""
+    if columna.startswith("periodo") and columna[7].isdigit():
+        indice = int(columna[7]) - 1
+        periodos = fila.get("periodos") or []
+        periodo = periodos[indice] if indice < len(periodos) else {}
+        if columna.endswith("fecha1"):
+            valor = (periodo or {}).get("inicio")
+        elif columna.endswith("fecha2"):
+            valor = (periodo or {}).get("fin")
+        else:
+            valor = (periodo or {}).get("dias")
+    else:
+        valor = fila.get(_INFORME_ALIAS.get(columna, columna))
+
+    if columna in _INFORME_FECHAS:
+        return _a_fecha_excel(valor)
+    if columna in _INFORME_FORMATOS:
+        return None if valor in (None, "") else _safe_num(valor)
+    return _texto_excel(valor)
+
+
+def generar_informe_vacaciones_excel(filas: Sequence[Any]) -> bytes:
+    """Genera el informe de vacaciones en Excel.
+
+    Una fila por asignación registrada, con las columnas de
+    ``dbo.asignacion_vacaciones`` que sí hacen parte del informe (ver
+    :data:`INFORME_VACACIONES_COLUMNAS`). Las fechas se escriben como fechas de
+    Excel y los días como números, para que la hoja se pueda ordenar, filtrar y
+    sumar sin conversiones.
+
+    Recibe las filas **ya filtradas** por la ruta (UNES, área y empresa) y
+    devuelve los bytes del libro.
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    columnas = list(INFORME_VACACIONES_COLUMNAS)
+    libro = Workbook()
+    hoja = libro.active
+    hoja.title = "Informe vacaciones"
+
+    hoja.append(columnas)
+
+    for fila in filas:
+        hoja.append([_valor_informe(fila, columna) for columna in columnas])
+
+    # Encabezado: azul institucional, texto blanco y filtro en la primera fila.
+    relleno = PatternFill(fill_type="solid", fgColor="003366")
+    fuente = Font(bold=True, color="FFFFFF")
+    for celda in hoja[1]:
+        celda.fill = relleno
+        celda.font = fuente
+        celda.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    ultima_columna = get_column_letter(len(columnas))
+    ultima_fila = max(1, hoja.max_row)
+    hoja.freeze_panes = "A2"
+    hoja.auto_filter.ref = f"A1:{ultima_columna}{ultima_fila}"
+
+    # Anchos y formatos por columna. En las filas de datos se aplica el formato
+    # de fecha o de número según la columna, no a la inversa.
+    for indice, columna in enumerate(columnas, start=1):
+        letra = get_column_letter(indice)
+        hoja.column_dimensions[letra].width = _INFORME_ANCHOS.get(
+            columna, max(12, min(40, len(columna) + 2))
+        )
+        if columna in _INFORME_FECHAS:
+            for (celda,) in hoja.iter_rows(
+                min_row=2, max_row=ultima_fila, min_col=indice, max_col=indice
+            ):
+                celda.number_format = "DD/MM/YYYY"
+        elif columna in _INFORME_FORMATOS:
+            for (celda,) in hoja.iter_rows(
+                min_row=2, max_row=ultima_fila, min_col=indice, max_col=indice
+            ):
+                celda.number_format = _INFORME_FORMATOS[columna]
+
+    logger.info("Generando el informe de vacaciones con %d fila(s).", len(filas))
+    buffer = io.BytesIO()
+    libro.save(buffer)
     buffer.seek(0)
     return buffer.getvalue()
