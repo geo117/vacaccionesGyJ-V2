@@ -8,7 +8,7 @@ vista de asignaciones:
   (A4 horizontal, super-encabezados verde/azul, 23 columnas) a partir de las
   filas del tablero de colaboradores.
 * :func:`generar_plano_excel` escribe la plantilla UNOEE oficial
-  (``planos_unoee/ARCHIVO PLANO TNL-VACACIONES.xlsx``) a partir de las filas de
+  (``planos_unoee/FORMATO VACACIONES UNOE.xlsx``) a partir de las filas de
   períodos.
 * :func:`generar_informe_vacaciones_excel` vuelca las asignaciones registradas
   con la estructura de ``dbo.asignacion_vacaciones`` (sin los campos internos
@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 # Plantilla Excel oficial del plano UNOEE. Vive junto a este módulo.
 PLANTILLA_PLANO = (
-    Path(__file__).resolve().parent / "planos_unoee" / "ARCHIVO PLANO TNL-VACACIONES.xlsx"
+    Path(__file__).resolve().parent / "planos_unoee" / "FORMATO VACACIONES UNOE.xlsx"
 )
 
 
@@ -501,14 +501,10 @@ def generar_plano_excel(rows_data: Sequence[Any], template_path: Any, output_pat
 
     Mapeo de columnas (el que trae la plantilla oficial):
 
-      - Columna A: constante ``2``.
-      - Columna B: consecutivo numérico autoincremental.
-      - Columna C: identificación del empleado.
-      - Columna F: constante ``153``.
-      - Columna G: fecha de inicio (texto ``aaaammdd``).
-      - Columna H: días del período.
-      - Columna I: fecha de fin (texto ``aaaammdd``).
-      - Columnas J, L, S, T, U, W, X: ceros; Y: uno.
+      - Columna A: identificación del empleado.
+      - Columna C: fecha de inicio (texto ``aaaammdd``).
+      - Columna D: días del período.
+      - Columna E: fecha de fin (texto ``aaaammdd``).
 
     ``output_path`` admite una ruta o un objeto con ``write`` (por ejemplo un
     ``BytesIO``), que es como lo usa la ruta para devolver el archivo sin pasar
@@ -522,25 +518,13 @@ def generar_plano_excel(rows_data: Sequence[Any], template_path: Any, output_pat
     for idx, row in enumerate(rows_data):
         excel_row = 2 + idx  # Comienza en fila 2 (fila 1 = encabezados)
 
-        ws.cell(row=excel_row, column=1, value=2)
-        ws.cell(row=excel_row, column=2, value=idx + 1)
-        ws.cell(row=excel_row, column=3, value=row["identificacion"])
-        ws.cell(row=excel_row, column=6, value=153)
+        ws.cell(row=excel_row, column=1, value=row["identificacion"])
 
         if row.get("fecha_inicio"):
-            ws.cell(row=excel_row, column=7, value=row["fecha_inicio"])
+            ws.cell(row=excel_row, column=3, value=row["fecha_inicio"])
         if row.get("fecha_fin"):
-            ws.cell(row=excel_row, column=9, value=row["fecha_fin"])
-        ws.cell(row=excel_row, column=8, value=row["dias"])
-
-        ws.cell(row=excel_row, column=10, value=0)
-        ws.cell(row=excel_row, column=12, value=0)
-        ws.cell(row=excel_row, column=19, value=0)
-        ws.cell(row=excel_row, column=20, value=0)
-        ws.cell(row=excel_row, column=21, value=0)
-        ws.cell(row=excel_row, column=23, value=0)
-        ws.cell(row=excel_row, column=24, value=0)
-        ws.cell(row=excel_row, column=25, value=1)
+            ws.cell(row=excel_row, column=5, value=row["fecha_fin"])
+        ws.cell(row=excel_row, column=4, value=row["dias"])
 
     wb.save(output_path)
 
